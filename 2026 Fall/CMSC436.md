@@ -1119,3 +1119,91 @@ An **interstitial** covers the screen and is suited to a natural break, such as 
 5. Clear the ad reference after dismissal or failure and load another ad for a later opportunity. The SDK also exposes shown, impression, and click callbacks. [Interstitial guide](https://developers.google.com/admob/android/interstitial)
 
 The two advertising decks show different example dependency versions and legacy manifest snippets. For a working project, use the SDK's current setup instructions and merged manifest rather than assuming every historical `AdActivity` entry must be added manually.
+
+---
+
+## 12. Google Maps, Geocoding, and Uver (`10A`, `10B`, `10C`)
+
+*Quiz practice: [[CMSC436 Maps, Permissions, and Camera Practice Questions]]. The Spring 2026 quizzes often give a method signature and ask for one type, one argument, or one Kotlin statement. Study the receiver of the call, the argument type, and the return type separately.*
+
+### Map setup and annotations
+
+- Enable **Maps SDK for Android** in the Google Cloud project, configure a restricted API key, add the `play-services-maps` dependency, and declare `com.google.android.geo.API_KEY` as `<meta-data>` inside `<application>`. Use the project's key configuration for the value.
+- `SupportMapFragment` hosts the map. After setting the content view, obtain it with `supportFragmentManager.findFragmentById(R.id.map) as SupportMapFragment`, then call `fragment.getMapAsync(this)` if the activity implements `OnMapReadyCallback`. Store and use the `GoogleMap` passed to `onMapReady(map)`.
+- `LatLng(latitude, longitude)` represents coordinates in degrees. `CameraUpdateFactory.newLatLng(point)` targets a location. `newLatLngZoom(point, zoom)` also sets zoom. `moveCamera(update)` changes the view immediately and `animateCamera(update)` animates it. The **map camera** determines the viewport.
+- `addMarker(MarkerOptions().position(point).title("UMD"))` places a marker and returns `Marker?`. `MarkerOptions` also accepts a snippet and an icon. `addCircle(CircleOptions().center(point).radius(50.0))` draws a circle with a radius in **meters**. Circle stroke width is measured in **pixels**. `addPolygon(PolygonOptions().add(a, b, c))` draws a polygon through the supplied vertices.
+- `setOnMarkerClickListener` handles clicks on all markers. Its callback receives the clicked `Marker`. Use `marker.tag` or an ID-to-model mapping to associate it with app data. Return `true` to consume the click, or `false` to allow the default behavior.
+
+| If the question gives… | Supply… |
+| --- | --- |
+| A change to a Gradle dependency | **Sync** the project. A manifest-only edit normally needs a rebuild or rerun. |
+| The Java-style `getMapAsync(callback)` signature | An `OnMapReadyCallback` argument. When `MainActivity` implements the interface, pass `this`. |
+| `override fun onMapReady(map: ___)` | `GoogleMap`. The fragment obtains it asynchronously. |
+| `map.addCircle(options): Circle` | `CircleOptions` is the parameter type. Keep the returned `Circle` to call `remove()` later. |
+| An API-key XML blank | `com.google.android.geo.API_KEY` is the metadata name. Place the metadata inside `<application>`. |
+
+### Geocoding and reverse geocoding
+
+**Geocoding** converts an address or place name to coordinates. **Reverse geocoding** converts coordinates to candidate addresses. The rental search example geocodes a search location and then uses its coordinates to look up nearby properties.
+
+- Android's `Geocoder(context)` supports asynchronous `getFromLocationName(query, maxResults, listener)` and `getFromLocation(latitude, longitude, maxResults, listener)` on API 33+. Implement `Geocoder.GeocodeListener.onGeocode(addresses)` and optionally override `onError(errorMessage)`.
+- `maxResults` is an upper bound. Check for an empty list before accessing the first `Address`, and verify that it has latitude and longitude before using those properties. Handle no match and errors separately. Older synchronous overloads can block and are deprecated starting at API 33. [Android Geocoder reference](https://developer.android.com/reference/android/location/Geocoder)
+
+### Uver driver and rider apps
+
+1. **Driver:** The demo feeds a hard-coded list of `LatLng` points to a `TimerTask`, about every five seconds. Each tick calls `setValue(...)` on the Firebase `location` path. Store latitude and longitude together so a reader receives a complete position. A real driver app can use device location as the input.
+2. **Rider:** In `onMapReady`, save the map and attach a Firebase `ValueEventListener` to the same `location` path. `onDataChange(snapshot)` receives the initial snapshot and later updates. Read `snapshot.child("latitude")` and `snapshot.child("longitude")`, check both values, and construct a `LatLng`. The rider updates in response to Firebase callbacks.
+3. **First valid point:** Center and zoom the map, then draw the car as a red circle. Set the lecture's `started` Boolean after setup. **Later points:** Remove the previous `Circle`, draw a new one, and save the returned `Circle` so the next update can remove it. Recenter the viewport as needed. A nullable `Circle` with `carCircle?.remove()` also handles the initial state.
+
+### Device location and GPS
+
+The GPS deck uses the Play services **fused location provider**, which can combine GPS with other signals. Get the client with `LocationServices.getFusedLocationProviderClient(this)`. Once location permission is granted, request updates with `LocationRequest.Builder(5000L).build()`, a Play services `LocationListener`, and a `Looper` such as `Looper.getMainLooper()`. The interval is a request, and delivery can vary. `onLocationChanged(location)` supplies coordinates and available accuracy. `location.distanceTo(other)` returns meters. Unregister the listener with `removeLocationUpdates(listener)` when updates are no longer needed. Displaying a map or a remote car position needs no device location permission. Enabling the map's My Location layer requires foreground location permission. [Maps location data](https://developers.google.com/maps/documentation/android-sdk/location)
+
+**Code blanks to recognize in `MainActivity`:** The factory call is `LocationServices.getFusedLocationProviderClient(this)`. With a client `f`, a request `request`, and a listener `handler`, the lecture call is `f.requestLocationUpdates(request, handler, mainLooper)`. `ACCESS_FINE_LOCATION` is the permission name for precise access. The actual grant can still be approximate.
+
+## 13. Dangerous Permissions and Camera Preview (`14`, `15`, `16`)
+
+### Runtime permission flow
+
+Normal permissions such as `INTERNET` are declared in the manifest. For dangerous permissions such as `CAMERA` and foreground location, add the relevant `<uses-permission>` under `<manifest>` and check the runtime grant before using the feature. `ContextCompat.checkSelfPermission(this, permission)` returns an `Int` to compare with `PackageManager.PERMISSION_GRANTED`. Request in context, explain the need with `shouldShowRequestPermissionRationale` when appropriate, and leave the feature disabled if the user declines.
+
+| Contract | Launcher input | Callback result |
+| --- | --- | --- |
+| `RequestPermission()` | Permission `String` | `Boolean` |
+| `RequestMultiplePermissions()` | `Array<String>` | `Map<String, Boolean>` |
+| `TakePicturePreview()` | `Void?` via `launch(null)` | `Bitmap?` |
+
+Register the launcher and callback during activity initialization, then launch when the feature is requested. In the multiple-permission callback, test each key with `result[permission] == true`. Permission results can be partial. To request precise foreground location on Android 12+, request `ACCESS_FINE_LOCATION` and `ACCESS_COARSE_LOCATION` together, then support approximate location if only coarse access is granted.
+
+**Read the generic signature:** `registerForActivityResult(contract, callback)` takes an `ActivityResultContract<I, O>` and an `ActivityResultCallback<O>`, and returns `ActivityResultLauncher<I>`. The launcher receives the **input** type `I`. The callback receives the **output** type `O`. For a preview, an old quiz may write `Void` and `Bitmap` for the type names. In the Kotlin code, pass `null` and handle the nullable `Bitmap?` result. If `c` is the contract and `r` is the callback, the assignment is `cameraLauncher = registerForActivityResult(c, r)`.
+
+### Returning a camera thumbnail
+
+The lecture's camera button launches the system camera activity. `TakePicturePreview()` returns a small bitmap after the user takes a photo. A null result can mean the user canceled. Update the existing `ImageView` with `setImageBitmap(bitmap)` when a bitmap is returned. This preview flow requires no storage permission.
+
+```kotlin
+// Activity properties. The layout and imageView are initialized before use.
+private val cameraPreview = registerForActivityResult(
+    ActivityResultContracts.TakePicturePreview()
+) { bitmap ->
+    if (bitmap != null) imageView.setImageBitmap(bitmap)
+}
+
+private val cameraPermission = registerForActivityResult(
+    ActivityResultContracts.RequestPermission()
+) { granted ->
+    if (granted) cameraPreview.launch(null)
+}
+
+// Camera button handler for the lecture app, which declares CAMERA.
+private fun openCamera() {
+    val permission = Manifest.permission.CAMERA
+    if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) {
+        cameraPreview.launch(null)
+    } else {
+        cameraPermission.launch(permission)
+    }
+}
+```
+
+The explicit permission check follows the lecture app's manifest. Android also supports delegating capture to an external camera app without declaring `CAMERA`. When the app does declare `CAMERA`, obtain the grant before launching the camera intent.
