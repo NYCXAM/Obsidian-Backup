@@ -7,7 +7,6 @@ Assume Kotlin imports and named variables are available. For code questions insi
 ## Set A — Maps, geocoding, and Uver
 
 **A1. One word.** After adding the Maps SDK dependency to the app module's Gradle file, what action should you take in Android Studio?
-sync
 
 **A2. True or false.** Adding the Maps API key metadata to `AndroidManifest.xml` by itself requires a Gradle project sync.
 

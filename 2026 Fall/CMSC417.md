@@ -481,7 +481,9 @@ TCP may send a partial segment because of its sending policy or a push request; 
 
 ## TCP Congestion Control
 
-*Source: lecture 10, slides 40–69.*
+**Following sections** · [[#Link Layer and Ethernet|Ethernet]] · [[#Wi-Fi and Mobility|Wi-Fi and mobility]] · [[#Interdomain Routing and BGP|BGP]] · [[#Application Layer and DNS|DNS]]
+
+*Sources — lecture 10, slides 40–69; lecture 11, `11_TCP_congestionControl.pptx`; lecture 12, slides 2–26.*
 
 **Congestion control protects the network**, while flow control protects the receiving host. Multiple flows compete for link bandwidth and router queue space. A drop-tail FIFO queue serves packets in arrival order and drops new arrivals when full.
 
@@ -500,6 +502,168 @@ ACKs release outstanding data and help **self-clock** new transmissions. Increas
 **AIMD (additive increase, multiplicative decrease):** In the lecture's congestion-avoidance model, increase `cwnd` roughly one MSS per successful window/RTT and halve it on a congestion-loss event. This creates a rising-and-falling sawtooth pattern. It is a simplified model: timeout recovery and other TCP phases/variants do not always just halve the window.
 
 **Example:** With `rwnd=16 KB`, `cwnd=8 KB`, and 3 KB in flight, at most **5 KB** of additional data can be sent. A large receive window does not override the smaller congestion window.
+
+### Slow start, congestion avoidance, and loss recovery
+
+The lecture measures `cwnd` and `ssthresh` in MSS units and starts at 1 MSS in its examples. **`ssthresh`** is the slow-start threshold that determines when growth switches to congestion avoidance. The per-ACK rules below assume one ACK per full-sized segment.
+
+| Phase | Update on an ACK for new data | Approximate growth per RTT |
+| --- | --- | --- |
+| Slow start, `cwnd < ssthresh` | `cwnd += 1` | Doubles, e.g. 1 → 2 → 4 → 8 |
+| Congestion avoidance, `cwnd ≥ ssthresh` in the lecture model | `cwnd += 1/cwnd` | Adds about 1 MSS |
+
+Slow start begins with a small window and quickly probes available capacity. ACKs **self-clock** the sender because they indicate that data has left the path. After a long idle period, the old window may overestimate available capacity, so the sender may reduce it before resuming.
+
+- **Three duplicate ACKs:** Three more ACKs repeat the same cumulative ACK number after the original ACK. Later segments likely reached the receiver while an earlier one is missing. **Fast retransmit** resends the missing segment before the timer expires.
+- **Retransmission timeout (RTO):** Retransmit the oldest unacknowledged data and restart at 1 MSS in the classic model. There may be too little feedback to keep the path filled safely.
+- **On loss:** In MSS units, the classic threshold is `ssthresh = max(FlightSize/2, 2)`. `FlightSize` is the actual outstanding data. If a full window is in flight, it equals the current sending window.
+
+| Variant | Three duplicate ACKs | Retransmission timeout |
+| --- | --- | --- |
+| Tahoe | Fast retransmit, set `cwnd = 1`, then slow start | Set `cwnd = 1`, then slow start |
+| Reno | Fast retransmit and **fast recovery**, then continue in congestion avoidance | Set `cwnd = 1`, then slow start |
+
+**Reno fast recovery:** Set `cwnd = ssthresh + 3` at entry. Each further duplicate ACK temporarily adds 1 MSS and may permit another send. The inflation accounts for segments inferred to have reached the receiver. When a new cumulative ACK arrives, Reno deflates `cwnd` to `ssthresh`. Example with 12 MSS in flight: the third duplicate ACK sets `ssthresh = 6` and `cwnd = 9`. Another duplicate ACK raises `cwnd` to 10 temporarily. The recovery ACK brings it to 6. A timeout would restart at 1. [RFC 5681](https://www.rfc-editor.org/rfc/rfc5681)
+
+**Selective ACK (SACK):** Reno can struggle when several segments from one window are lost. The cumulative ACK still identifies the first missing byte. SACK reports received out-of-order byte ranges as `[left edge, right edge)`, so the sender can identify several gaps and retransmit the missing data. TCP negotiates SACK permission during the handshake. The lecture's receiver-security examples illustrate why window growth should account for newly acknowledged **bytes** and why recovery must bound its estimate of delivered data. [RFC 2018](https://www.rfc-editor.org/rfc/rfc2018)
+
+### Vegas, BIC, and CUBIC
+
+- **Vegas** compares the rate expected with an uncongested RTT against the actual rate. A growing gap suggests queue buildup, so Vegas can back off before loss.
+- **Reno on a fast, long-distance path:** Reno adds roughly one MSS per RTT in congestion avoidance, so rebuilding a large window takes many RTTs. The lecture's approximate loss model gives throughput proportional to `MSS / (RTT × √p)`, where `p` is packet-loss probability. Shorter-RTT flows get more opportunities to grow.
+- **BIC** treats window growth as a search. After a loss, probe between the reduced window and the prior loss point, using larger increases far from the previous maximum and smaller ones near it. `Smax` caps the increase and `Smin` sets a lower bound on step size in the lecture model.
+- **CUBIC** bases its target on elapsed time since the last reduction, using $W(t)=C(t-K)^3+W_{\max}$. $W_{\max}$ is the window before reduction and $K$ is the elapsed time at which the curve returns to that window. The curve grows quickly after backoff, flattens near the previous loss point, and accelerates when probing above it. Time-based growth reduces RTT dependence. [RFC 9438](https://www.rfc-editor.org/rfc/rfc9438)
+- **Remy** is the lecture's example of generating a congestion-control policy from a network model and an objective.
+
+### Router-assisted congestion control
+
+An input line card processes incoming packets, the **switching fabric** transfers them toward the selected output, and the output queue buffers packets when arrivals exceed that link's immediate transmission capacity.
+
+- **Drop policy** decides when to discard or mark an arriving packet. **Drop-tail** waits for a full queue, which can lead to long delays, bursty losses, and several senders backing off together. **RED** uses average queue length to increase the probability of early drops and spread congestion signals over time. **ECN** lets a congested router mark a packet on an ECN-capable flow. The receiver echoes the signal and the sender reduces its rate.
+- **Scheduling** decides what to transmit next. **FIFO** serves in arrival order. **Strict priority** serves the highest-priority nonempty queue and can starve lower priorities. **Weighted fair scheduling** shares service according to weights and lets active queues use capacity that idle queues leave available.
+
+## Link Layer and Ethernet
+
+*Source — lecture 12, `12_TCP_congestionControl_LinkLayer.pptx`, slides 27–115.*
+
+### Frames and shared-medium access
+
+The link layer transfers a **frame** across one hop. A link consists of the medium and the adapters at its ends. A transmitting adapter wraps the network-layer packet in a frame. The receiving adapter checks for errors and passes valid payload up to the indicated protocol. Technologies can also provide per-hop ACKs and retries.
+
+- **MAC addresses** identify interfaces for local delivery. Ethernet typically uses 48-bit addresses and `FF:FF:FF:FF:FF:FF` for broadcast. IPv4 ARP resolves the next-hop IPv4 address to its local MAC address. See [[#MAC addresses and ARP]]. In **promiscuous mode**, an adapter can receive frames visible on its link regardless of the destination MAC.
+- **Channel partitioning** divides the medium by time (TDMA), frequency (FDMA), or code (CDMA). It works well under heavy, steady demand, but unused assignments can waste capacity at light load.
+- **Taking turns** uses a token or polling to give stations permission to transmit. This avoids simultaneous access, with overhead for coordinating turns.
+- **Random access** lets stations compete when they have data. **CSMA** listens for an idle channel before transmitting. Collisions are still possible because another station's signal takes time to propagate.
+
+### Ethernet CSMA/CD and minimum frame size
+
+On **shared half-duplex Ethernet**, a station senses the medium, transmits when idle, and listens while transmitting. On collision it aborts the frame, sends a jam signal so the collision is recognized, and retries after a randomized **binary exponential backoff**. The range of possible waits grows after repeated collisions. In the lecture model, after the $m$th collision, choose $k$ uniformly from $0$ through $2^m-1$ and wait $k$ slots before retrying. One slot is 512 bit times. For example, after two collisions on a 10 Mbps link, the possible waits are 0, 51.2, 102.4, and 153.6 μs.
+
+In the worst case, the far station starts transmitting just before the first station's signal reaches it. The collision can take almost one round-trip propagation time to become visible at the first sender. That sender must still be transmitting when the collision comes back.
+
+$$\frac{P}{B}\geq 2d,\qquad d=\frac{L}{v}\text{ for an ideal cable}$$
+
+$P$ is frame size in bits, $B$ is link rate in bits/s, $L$ is the longest path between stations, and $v$ is propagation speed. With 512 bits at 10 Mbps, the transmission lasts 51.2 μs, so the one-way delay budget is 25.6 μs. At $v=2\times10^8$ m/s this gives an ideal upper bound of 5.12 km. Repeater delays and cable constraints reduce the practical distance.
+
+**Ethernet framing:** A 7-byte preamble and 1-byte start delimiter synchronize the receiver and mark the start. The MAC frame contains the destination and source MAC addresses, a Type/Length field, payload and any required padding, and a 4-byte frame check sequence (CRC). The minimum ordinary MAC frame is 64 bytes excluding the preamble and delimiter. Ethernet drops corrupt frames and offers connectionless delivery without link-layer ACKs.
+
+### Repeaters, hubs, bridges, and switches
+
+| Device | Layer | Behavior |
+| --- | --- | --- |
+| Repeater or hub | Physical | Regenerates or repeats signals. A hub's ports share one collision domain and bandwidth. |
+| Bridge or switch | Link | Reads MAC addresses and forwards frames between ports. Different port pairs can communicate concurrently. |
+| Router | Network | Uses the destination IP address and its forwarding table to move packets between IP networks. |
+
+A **learning switch** records `source MAC → incoming port` from each received frame and ages old entries out. For a known destination it sends only on the mapped port, or filters the frame if that port is the ingress port. It floods broadcasts and unknown unicasts to the other ports. Example: if A on port 1 sends to unknown B, the switch learns A and floods. B's reply from port 2 teaches the switch B's location and goes only to port 1. Full-duplex switched Ethernet uses point-to-point links and needs no CSMA/CD.
+
+## Wi-Fi and Mobility
+
+*Source — lecture 13, `13_LinkLayer_Wireless .pptx`.*
+
+### Wireless links and association
+
+Wireless errors can come from attenuation, interference, and **multipath** (reflected copies arrive at different times). Links can use coding, rate adaptation, and local ACKs/retries to deal with errors. Increasing transmit power can improve reception, but uses more energy and can increase interference for nearby stations. The Wi-Fi ACK confirms delivery of a frame on one hop. A TCP ACK covers end-to-end byte delivery.
+
+- **Infrastructure Wi-Fi:** An access point (AP) connects wireless stations to the distribution network. A basic service set (**BSS**) consists of the AP and its associated stations. In an **ad hoc** LAN, stations communicate directly.
+- **Passive scanning:** Listen for AP beacons, which advertise details such as the SSID and BSSID. **Active scanning:** Send a probe request and collect probe responses. The station chooses an AP and exchanges association request/response frames. Nearby APs sharing a channel contend for airtime.
+- **Roaming within a subnet:** A host can reassociate with a different AP while retaining its IP address. The distribution network can learn the new forwarding location. Wi-Fi also supports **power saving**, in which an AP can buffer traffic while a station sleeps.
+
+### CSMA/CA, hidden terminals, and RTS/CTS
+
+Wi-Fi uses **collision avoidance** because a station's own transmission can overwhelm what it hears, and a collision at the receiver may be invisible to the sender. In the basic exchange, the sender waits for an idle period and uses a random backoff when contending. The countdown freezes while the channel is busy. After a unicast frame, missing the link-layer ACK can trigger a retry.
+
+- **Hidden terminal:** A and C cannot hear each other, but both can reach B. Each may sense an idle channel and their transmissions collide at B.
+- **RTS/CTS:** A sender requests airtime with **Request to Send** and the receiver replies **Clear to Send**. Stations that hear the reservation defer for the advertised duration using virtual carrier sensing. A station hidden from the sender may still hear the receiver's CTS. The control exchange itself can collide and adds overhead.
+- **Exposed terminal:** C hears B transmitting to A and defers even though C could send to D without interfering at A. This is lost spatial reuse. The lecture uses which nodes hear RTS versus CTS to illustrate where interference matters.
+
+### Address fields in an 802.11 frame
+
+The lecture shows frame control, duration, address fields, sequence control, payload, and CRC. The To/From distribution-system bits determine the address roles. In a typical infrastructure exchange, addresses 1 and 2 give the immediate radio receiver and transmitter. Address 3 carries the other network-side MAC address needed to bridge the frame. Address 4 is used in certain four-address distribution links.
+
+| Direction | Address 1 (radio receiver) | Address 2 (radio transmitter) | Address 3 |
+| --- | --- | --- | --- |
+| Wired router R → AP → wireless host H | H | AP | R, the LAN source |
+| Wireless host H → AP → wired router R | AP | H | R, the LAN destination |
+
+### Cellular access and network-layer mobility
+
+Cellular base stations serve coverage areas called **cells**. Older systems illustrate FDMA/TDMA or CDMA on the first hop and a mobile switching center connecting cells to a wider network. The lecture traces the progression from analog voice through digital voice and messaging to mobile broadband. Wireless errors and handoffs can change RTT or cause loss, which TCP may interpret as congestion.
+
+- **Mobile IP model:** A moving host has a **permanent address** on its home network and a **care-of address** identifying its current visited network attachment. Registration tells the home agent where to forward packets. A foreign agent may assist in the visited network, or the mobile may handle that function.
+- **Indirect routing:** A correspondent sends to the permanent address. The home agent intercepts and tunnels the original packet to the care-of address. The tunnel's outer destination is the care-of address and its inner destination remains the permanent address. The return path may go directly to the correspondent, producing **triangle routing**.
+- **Direct routing:** The correspondent or its agent learns the care-of address and sends toward it directly. Movement during a session requires updating the location or using an anchor at the previous network to forward traffic. Advertising a new global route for every moving host would add substantial routing state and churn.
+
+## Interdomain Routing and BGP
+
+*Source — lecture 14, `14_BGP.pptx`.*
+
+### Autonomous systems and routing hierarchy
+
+An **autonomous system (AS)** is a group of networks that presents a coherent routing policy and is identified by an **ASN**. Organizing routing by AS limits global routing state and lets each operator choose its own policies.
+
+- **Intra-AS routing** uses an interior gateway protocol (IGP) such as OSPF or RIP. In hierarchical OSPF, routers learn their own area's detailed topology, area border routers connect areas to the backbone and can summarize routes, and AS boundary routers exchange routes with external routing domains. See [[#OSPF and LS versus DV]].
+- **Inter-AS routing** uses **BGP** to learn which IP prefixes external networks can reach. **eBGP** exchanges reachability between ASes. **iBGP** distributes BGP reachability inside an AS. BGP picks a route and next hop for a prefix, and the IGP resolves how to get to that next hop through the local network.
+
+### Path vectors and route selection
+
+BGP peers exchange an initial set of eligible routes and then incremental changes over a TCP session (port 179). **OPEN** negotiates the BGP session after TCP is established. **UPDATE** announces a route or withdraws a previous one. **KEEPALIVE** confirms session setup and keeps it alive during quiet periods. **NOTIFICATION** reports errors and closes the session. [RFC 4271](https://www.rfc-editor.org/rfc/rfc4271)
+
+- A **BGP route** associates a prefix with attributes. **AS_PATH** records the AS sequence. Each AS prepends its ASN when exporting to an external neighbor and ordinarily rejects a path containing its own ASN, preventing AS-level loops. **NEXT_HOP** gives the IP address used to resolve where to send packets for the prefix.
+- **Example:** AS3 originates prefix X and announces `AS3` to AS2. If AS2 exports that route to AS1, it advertises `AS2 AS3`. An AS1 router can use BGP to pick the egress toward X and OSPF to choose the local interface toward that egress.
+- **Simplified lecture order for eligible routes to the same prefix:** Highest **LOCAL_PREF** → shortest **AS_PATH** → lowest **MED** when comparable → prefer eBGP over iBGP → lowest internal cost to the next hop → deterministic tie-breakers. LOCAL_PREF comes first, so a longer AS path can win. Forwarding then uses **longest prefix match** across installed prefixes. AS hops measure administrative crossings, which can differ greatly from latency or physical distance.
+- **Hot potato routing:** With higher-priority criteria tied, prefer the exit with the lowest local IGP cost. **MED** lets a neighboring AS suggest a preferred entry point, usually with lower values preferred when the receiver compares them. Honoring MED can shift more of the path onto the receiver's network in a cold-potato arrangement.
+
+### Business policy, traffic engineering, and route protection
+
+A **transit AS** carries traffic between other networks. A customer pays a provider for transit. Peers typically exchange reachability to their customer networks. A stub with a single provider can often use a static default route. A multihomed network can use BGP to manage multiple exits.
+
+- **Typical import policy:** Prefer customer routes over peer routes, then provider routes. **Typical export policy:** Announce your own and customer routes to peers and providers. Announce eligible routes of all three types to customers. This keeps the AS from providing unpaid transit between a peer and a provider or between providers.
+- **Outbound traffic:** Import policy and LOCAL_PREF let an AS select a preferred exit and keep a backup. **Inbound traffic:** Export policy, AS-path prepending, MED, and **communities** can influence other networks' decisions. A community is a route tag that can trigger an agreed policy. `NO_EXPORT` limits export beyond the AS boundary in the usual non-confederation case. `NO_ADVERTISE` blocks advertisement to other BGP peers.
+- **Route protection:** False announcements and unintended route leaks can divert traffic or make a prefix unreachable. More-specific routes can override covering routes during forwarding. Defensive checks include neighbor and prefix filters, validating which AS is authorized to originate a prefix, and monitoring routing changes for anomalies.
+
+## Application Layer and DNS
+
+*Source — lecture 15, `15_ApplicationLayer.pptx`.*
+
+**DNS** is a distributed, hierarchical database. It resolves hostnames to addresses, supports aliases and mail routing, and can associate multiple addresses with a name to distribute load. Delegation and caching spread both query load and responsibility for updates. A single central database would concentrate traffic, increase latency for distant clients, and create a single point of failure.
+
+### Resolution, recursion, and caching
+
+1. A host asks its configured **recursive resolver** (the lecture's local DNS server) for a name such as `www.example.com`.
+2. On a cache miss, the resolver can query a **root** server, which refers it to the **TLD** servers for `.com`. The TLD server refers it to the **authoritative** server for `example.com`.
+3. The authoritative server returns the relevant records or an authoritative negative answer. The resolver returns the result to the host. The 13 logical root server identities are served by many instances, typically using anycast.
+
+**Recursive query:** The contacted resolver takes responsibility for obtaining a final answer. **Iterative query:** A server can send back a referral so the requester can follow it. The common combination is a recursive client request and iterative lookups by the resolver. Root and TLD servers usually give referrals.
+
+**Caching:** A resource record's **TTL**, in seconds, limits how long it can be reused from cache. Cached referrals can let a resolver skip the root or TLD step. A change at the authoritative server may take time to reach clients because previously cached answers remain usable until expiry. Dynamic DNS updates can change the authoritative data. Existing cached answers still age out on their own. [RFC 1034](https://www.rfc-editor.org/rfc/rfc1034)
+
+### Resource records and message format
+
+Common **resource records (RRs)** include `A` (IPv4 address), `AAAA` (IPv6 address), `CNAME` (alias to canonical name), `NS` (authoritative name server), and `MX` (mail exchanger). A DNS query and its reply share a message layout.
+
+- **Header:** 16-bit transaction ID, flags (query/reply, recursion desired/available, authoritative answer), and a count for each of the four sections.
+- **Question:** Name, type, and class being queried. **Answer:** Records answering the question. **Authority:** Records about the relevant authority, such as name servers in a referral. **Additional:** Related records that help the lookup, such as addresses needed to reach referred name servers. [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035)
 
 ## Socket Programming in C
 
